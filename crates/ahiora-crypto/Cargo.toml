@@ -7,7 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ed25519-dalek.workspace = true
+rand_core.workspace = true
 sha3.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

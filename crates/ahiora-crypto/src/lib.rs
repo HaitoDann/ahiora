@@ -5,5 +5,7 @@
 //! les erreurs d'usage impossibles.
 
 mod hash;
+mod keys;
 
 pub use hash::{Domain, HASH_LEN, Hash, hash};
+pub use keys::{Algorithm, KeyError, PublicKey, SecretKey, Signature};

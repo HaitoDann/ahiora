@@ -1,34 +1,48 @@
-//! Hachage BLAKE3 avec séparation de domaines (SPEC §2).
+//! Hachage SHA3-256 avec séparation de domaines (SPEC §2).
 //!
 //! Toute empreinte d'Ahiora est calculée par [`hash`], qui exige un
 //! [`Domain`]. Il est donc impossible de hacher « sans domaine » : deux
 //! usages différents ne peuvent jamais produire la même empreinte pour les
 //! mêmes octets.
+//!
+//! Construction : `SHA3-256(longueur de l'étiquette ‖ étiquette ‖ données)`,
+//! la longueur sur 8 octets petit-boutistes. Préfixer la longueur rend le
+//! découpage sans ambiguïté : aucune paire (étiquette, données) ne peut
+//! imiter une autre.
 
+use sha3::{Digest, Sha3_256};
 use std::fmt;
 
 /// Taille d'une empreinte, en octets.
 pub const HASH_LEN: usize = 32;
 
-/// Usage d'une empreinte. Chaque variante a son étiquette de contexte.
+/// Usage d'une empreinte. Chaque variante a son étiquette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
+    /// Adresse dérivée d'une clé publique typée.
     Address,
+    /// Message signé d'une transaction et identifiant de transaction.
     Tx,
+    /// Empreinte d'un en-tête de bloc.
     Block,
+    /// Message signé d'un vote de consensus.
     Vote,
+    /// Racine de l'état.
     State,
+    /// Feuille d'un arbre de Merkle.
     MerkleLeaf,
+    /// Nœud interne d'un arbre de Merkle.
     MerkleNode,
+    /// Message signé d'une action d'administration.
     Admin,
 }
 
 impl Domain {
-    /// Étiquette passée à BLAKE3 comme contexte de dérivation.
+    /// Étiquette préfixée aux données avant hachage.
     ///
     /// Ne jamais modifier une étiquette existante : toutes les empreintes
     /// (adresses, blocs, signatures) changeraient.
-    pub const fn context(self) -> &'static str {
+    pub const fn tag(self) -> &'static str {
         match self {
             Domain::Address => "ahi/address",
             Domain::Tx => "ahi/tx",
@@ -42,7 +56,7 @@ impl Domain {
     }
 }
 
-/// Empreinte BLAKE3 de 32 octets.
+/// Empreinte SHA3-256 de 32 octets.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash([u8; HASH_LEN]);
 
@@ -50,7 +64,8 @@ impl Hash {
     /// Empreinte nulle : sert de « bloc précédent » au premier bloc.
     pub const ZERO: Hash = Hash([0; HASH_LEN]);
 
-    /// Construit une empreinte à partir d'octets déjà calculés.
+    /// Construit une empreinte à partir d'octets déjà calculés
+    /// (relus sur le disque ou reçus du réseau).
     pub const fn from_bytes(bytes: [u8; HASH_LEN]) -> Self {
         Hash(bytes)
     }
@@ -78,8 +93,22 @@ impl fmt::Debug for Hash {
 }
 
 /// Empreinte de `data` dans le domaine `domain`.
+///
+/// ```
+/// use ahiora_crypto::{Domain, hash};
+///
+/// let a = hash(Domain::Tx, b"ahiora");
+/// assert_eq!(a, hash(Domain::Tx, b"ahiora"));
+/// assert_ne!(a, hash(Domain::Block, b"ahiora"));
+/// ```
+#[must_use]
 pub fn hash(domain: Domain, data: &[u8]) -> Hash {
-    Hash(blake3::derive_key(domain.context(), data))
+    let tag = domain.tag().as_bytes();
+    let mut hasher = Sha3_256::new();
+    hasher.update((tag.len() as u64).to_le_bytes());
+    hasher.update(tag);
+    hasher.update(data);
+    Hash(hasher.finalize().into())
 }
 
 #[cfg(test)]
@@ -111,18 +140,16 @@ mod tests {
     fn domains_separate_hashes() {
         for (i, a) in ALL.iter().enumerate() {
             for b in &ALL[i + 1..] {
-                assert_ne!(a.context(), b.context());
+                assert_ne!(a.tag(), b.tag());
                 assert_ne!(hash(*a, b"x"), hash(*b, b"x"), "{a:?} et {b:?}");
             }
         }
     }
 
     #[test]
-    fn differs_from_plain_blake3() {
-        assert_ne!(
-            hash(Domain::Tx, b"x").as_bytes(),
-            blake3::hash(b"x").as_bytes()
-        );
+    fn differs_from_plain_sha3() {
+        let plain: [u8; HASH_LEN] = Sha3_256::digest(b"x").into();
+        assert_ne!(hash(Domain::Tx, b"x").as_bytes(), &plain);
     }
 
     #[test]
@@ -131,5 +158,17 @@ mod tests {
         assert_eq!(text.len(), 64);
         assert!(text.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(Hash::ZERO.to_string(), "0".repeat(64));
+    }
+
+    #[test]
+    fn known_answers() {
+        assert_eq!(
+            hash(Domain::Tx, b"ahiora").to_string(),
+            "e6bda1092e9e6ed0eb2dc98f8ab849c57598f4d0cbfa912373deeaec4a481454"
+        );
+        assert_eq!(
+            hash(Domain::Address, b"").to_string(),
+            "6cebb52b6b650d942c58a69e19ab5392bbb26ae42a8ab3bd76e0d14dd93dba0a"
+        );
     }
 }

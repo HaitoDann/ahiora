@@ -11,10 +11,11 @@ rust-version = "1.85"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-blake3 = "1"
+sha3 = "0.10"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+missing_docs = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

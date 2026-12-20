@@ -156,9 +156,9 @@ impl Signature {
     /// Lit une signature typée.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeyError> {
         match split_typed::<ED25519_SIGNATURE_LEN>(bytes)? {
-            (Algorithm::Ed25519, raw) => {
-                Ok(Signature::Ed25519(ed25519_dalek::Signature::from_bytes(&raw)))
-            }
+            (Algorithm::Ed25519, raw) => Ok(Signature::Ed25519(
+                ed25519_dalek::Signature::from_bytes(&raw),
+            )),
         }
     }
 }
@@ -209,7 +209,10 @@ mod tests {
     fn sign_then_verify() {
         let sk = key();
         let sig = sk.sign(Domain::Tx, b"100 AHIO");
-        assert_eq!(sk.public_key().verify(Domain::Tx, b"100 AHIO", &sig), Ok(()));
+        assert_eq!(
+            sk.public_key().verify(Domain::Tx, b"100 AHIO", &sig),
+            Ok(())
+        );
     }
 
     #[test]
@@ -265,7 +268,10 @@ mod tests {
         );
         assert_eq!(
             PublicKey::from_bytes(&[0x01; 10]),
-            Err(KeyError::BadLength { expected: 32, got: 9 })
+            Err(KeyError::BadLength {
+                expected: 32,
+                got: 9
+            })
         );
         // Le point neutre (ordre 1) est une clé faible.
         let mut weak = vec![0x01, 0x01];

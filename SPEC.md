@@ -14,13 +14,13 @@ Les nœuds sont élagués par défaut. Un nœud archive garde tout l'historique.
 
 | Élément | Choix | Bibliothèque |
 |---|---|---|
-| Hachage | SHA3, 32 octets | `blake3` |
+| Hachage | SHA3-256, 32 octets | `sha3` |
 | Signature | ed25519 (RFC 8032) | `ed25519-dalek` |
-| Adresse | 32 premiers octets de `H("ahi/address", clé typée)` | sha3 |
+| Adresse | les 32 octets de `H("ahi/address", clé typée)` | sha3 |
 | Affichage d'adresse | Bech32m, préfixe `ahi` (`ahi1…`), casse mixte refusée | `bech32` |
 | Clé publique typée | 1 octet d'algorithme ‖ clé (`0x01` = ed25519) | — |
 
-Tout hachage utilise le mode `derive_key` de SHA3 avec une étiquette
+Tout hachage utilise SHA3-256(longueur de l'étiquette sur 8 octets ‖ étiquette ‖ données)
 `ahi/…`. Tout message signé est une empreinte étiquetée.
 
 Un nouvel algorithme (post-quantique) s'ajoute par une nouvelle version du protocole, sans

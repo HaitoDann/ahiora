@@ -1,0 +1,13 @@
+[package]
+name = "ahiora-types"
+description = "Objets de la blockchain Ahiora : montants, transactions, blocs, votes, genèse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/ahiora-crypto",
+    "crates/ahiora-types",
 ]
 resolver = "3"
 

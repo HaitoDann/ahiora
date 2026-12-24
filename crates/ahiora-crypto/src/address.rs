@@ -158,7 +158,7 @@ mod tests {
     fn known_answer() {
         assert_eq!(
             address().to_string(),
-            "ahi1zgv9asla3rq0pftp6su0p8aj6u07yfdmseqlmch0w3ck2sd8ylvsu88kgl"
+            "ahi1cvzc5myl64f8gv753vlu9kuypvst7ttjvnpfgmjm5eqttlnw0z7qw807mr"
         );
     }
 }

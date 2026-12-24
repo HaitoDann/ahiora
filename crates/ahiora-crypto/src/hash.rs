@@ -52,6 +52,8 @@ impl Domain {
             Domain::MerkleLeaf => "ahi/merkle/leaf",
             Domain::MerkleNode => "ahi/merkle/node",
             Domain::Admin => "ahi/admin",
+            Domain::SeedEd25519 => "ahi/seed/ed25519",
+            Domain::SeedMlDsa65 => "ahi/seed/mldsa65",
         }
     }
 }

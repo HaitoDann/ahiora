@@ -1,23 +1,34 @@
-//! Clés et signatures typées (SPEC §2).
+//! Clés et signatures hybrides post-quantiques (SPEC §2).
 //!
 //! Une clé publique ou une signature est encodée `octet d'algorithme ‖
-//! octets bruts`. Aujourd'hui, un seul algorithme : ed25519 (`0x01`).
-//! Un algorithme post-quantique s'ajoutera par une nouvelle variante ; le
-//! compilateur signalera alors chaque endroit à compléter.
+//! octets`. Un seul algorithme : `0x02`, l'hybride **ed25519 + ML-DSA-65**
+//! (FIPS 204, niveau 3 du NIST). Une signature n'est valide que si **les
+//! deux** parties sont valides : il faudrait casser les deux algorithmes à
+//! la fois pour signer à la place de quelqu'un.
 //!
 //! Invariant : on ne signe jamais des données brutes, mais l'empreinte
 //! `hash(domaine, message)`. Une signature faite pour un usage n'est donc
 //! jamais valide pour un autre.
 
 use crate::hash::{Domain, hash};
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use ed25519_dalek::Signer as _;
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Keypair as _, MlDsa65};
+use rand_core::{OsRng, RngCore};
 use std::fmt;
 
-/// Taille d'une clé publique ed25519, en octets.
+/// Taille d'une clé publique ed25519.
 const ED25519_PUBLIC_LEN: usize = 32;
-/// Taille d'une signature ed25519, en octets.
+/// Taille d'une signature ed25519.
 const ED25519_SIGNATURE_LEN: usize = 64;
+/// Taille d'une clé publique ML-DSA-65.
+const MLDSA_PUBLIC_LEN: usize = 1952;
+/// Taille d'une signature ML-DSA-65.
+const MLDSA_SIGNATURE_LEN: usize = 3309;
+
+/// Taille d'une clé publique hybride, sans l'octet d'algorithme.
+const HYBRID_PUBLIC_LEN: usize = ED25519_PUBLIC_LEN + MLDSA_PUBLIC_LEN;
+/// Taille d'une signature hybride, sans l'octet d'algorithme.
+const HYBRID_SIGNATURE_LEN: usize = ED25519_SIGNATURE_LEN + MLDSA_SIGNATURE_LEN;
 
 /// Erreurs de lecture ou de vérification d'une clé ou d'une signature.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -39,6 +50,9 @@ pub enum KeyError {
     /// Les octets ne forment pas une clé publique acceptable.
     #[error("clé publique invalide ou faible")]
     InvalidKey,
+    /// Les octets ne forment pas une signature lisible.
+    #[error("signature mal formée")]
+    MalformedSignature,
     /// La signature ne correspond pas au message et à la clé.
     #[error("signature invalide")]
     InvalidSignature,
@@ -47,78 +61,98 @@ pub enum KeyError {
 /// Algorithme de signature, identifié par un octet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
-    /// ed25519 (RFC 8032).
-    Ed25519,
+    /// Hybride ed25519 + ML-DSA-65 : les deux signatures sont exigées.
+    HybridEd25519MlDsa65,
 }
 
 impl Algorithm {
     /// Octet qui identifie l'algorithme dans les encodages.
     pub const fn byte(self) -> u8 {
         match self {
-            Algorithm::Ed25519 => 0x01,
+            Algorithm::HybridEd25519MlDsa65 => 0x02,
         }
     }
 
     /// Retrouve l'algorithme à partir de son octet.
     pub const fn from_byte(byte: u8) -> Result<Self, KeyError> {
         match byte {
-            0x01 => Ok(Algorithm::Ed25519),
+            0x02 => Ok(Algorithm::HybridEd25519MlDsa65),
             other => Err(KeyError::UnknownAlgorithm(other)),
         }
     }
 }
 
-/// Sépare l'octet d'algorithme du reste et vérifie la longueur du reste.
-fn split_typed<const N: usize>(bytes: &[u8]) -> Result<(Algorithm, [u8; N]), KeyError> {
+/// Sépare l'octet d'algorithme et vérifie la longueur du reste.
+fn split_typed(bytes: &[u8], expected: usize) -> Result<(Algorithm, &[u8]), KeyError> {
     let (first, rest) = bytes.split_first().ok_or(KeyError::Empty)?;
     let algorithm = Algorithm::from_byte(*first)?;
-    let raw: [u8; N] = rest.try_into().map_err(|_| KeyError::BadLength {
-        expected: N,
-        got: rest.len(),
-    })?;
-    Ok((algorithm, raw))
+    if rest.len() != expected {
+        return Err(KeyError::BadLength {
+            expected,
+            got: rest.len(),
+        });
+    }
+    Ok((algorithm, rest))
 }
 
 /// Clé publique typée.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PublicKey {
-    /// Clé publique ed25519.
-    Ed25519(VerifyingKey),
+    /// Clé hybride : une clé ed25519 et une clé ML-DSA-65.
+    HybridEd25519MlDsa65 {
+        /// Partie classique.
+        ed25519: ed25519_dalek::VerifyingKey,
+        /// Partie post-quantique.
+        mldsa: Box<ml_dsa::VerifyingKey<MlDsa65>>,
+    },
 }
 
 impl PublicKey {
     /// Algorithme de la clé.
     pub const fn algorithm(&self) -> Algorithm {
         match self {
-            PublicKey::Ed25519(_) => Algorithm::Ed25519,
+            PublicKey::HybridEd25519MlDsa65 { .. } => Algorithm::HybridEd25519MlDsa65,
         }
     }
 
-    /// Encodage typé : `octet d'algorithme ‖ clé`.
+    /// Encodage typé : `0x02 ‖ clé ed25519 ‖ clé ML-DSA-65` (1 985 octets).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![self.algorithm().byte()];
         match self {
-            PublicKey::Ed25519(key) => out.extend_from_slice(key.as_bytes()),
+            PublicKey::HybridEd25519MlDsa65 { ed25519, mldsa } => {
+                out.extend_from_slice(ed25519.as_bytes());
+                out.extend_from_slice(&mldsa.encode());
+            }
         }
         out
     }
 
     /// Lit une clé typée. Refuse un algorithme inconnu, une mauvaise
-    /// longueur, un point invalide et les clés faibles.
+    /// longueur, une clé ed25519 invalide ou faible.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeyError> {
-        match split_typed::<ED25519_PUBLIC_LEN>(bytes)? {
-            (Algorithm::Ed25519, raw) => {
-                let key = VerifyingKey::from_bytes(&raw).map_err(|_| KeyError::InvalidKey)?;
-                if key.is_weak() {
+        match split_typed(bytes, HYBRID_PUBLIC_LEN)? {
+            (Algorithm::HybridEd25519MlDsa65, rest) => {
+                let (ed_bytes, ml_bytes) = rest
+                    .split_at_checked(ED25519_PUBLIC_LEN)
+                    .ok_or(KeyError::InvalidKey)?;
+                let ed_array: [u8; ED25519_PUBLIC_LEN] =
+                    ed_bytes.try_into().map_err(|_| KeyError::InvalidKey)?;
+                let ed25519 = ed25519_dalek::VerifyingKey::from_bytes(&ed_array)
+                    .map_err(|_| KeyError::InvalidKey)?;
+                if ed25519.is_weak() {
                     return Err(KeyError::InvalidKey);
                 }
-                Ok(PublicKey::Ed25519(key))
+                let ml_encoded = EncodedVerifyingKey::<MlDsa65>::try_from(ml_bytes)
+                    .map_err(|_| KeyError::InvalidKey)?;
+                let mldsa = Box::new(ml_dsa::VerifyingKey::<MlDsa65>::decode(&ml_encoded));
+                Ok(PublicKey::HybridEd25519MlDsa65 { ed25519, mldsa })
             }
         }
     }
 
     /// Vérifie que `signature` a été produite par cette clé pour
-    /// `message` dans le domaine `domain`.
+    /// `message` dans le domaine `domain`. Les deux parties doivent être
+    /// valides.
     pub fn verify(
         &self,
         domain: Domain,
@@ -127,27 +161,47 @@ impl PublicKey {
     ) -> Result<(), KeyError> {
         let digest = hash(domain, message);
         match (self, signature) {
-            (PublicKey::Ed25519(key), Signature::Ed25519(sig)) => key
-                .verify_strict(digest.as_bytes(), sig)
-                .map_err(|_| KeyError::InvalidSignature),
+            (
+                PublicKey::HybridEd25519MlDsa65 { ed25519, mldsa },
+                Signature::HybridEd25519MlDsa65 {
+                    ed25519: ed_sig,
+                    mldsa: ml_sig,
+                },
+            ) => {
+                ed25519
+                    .verify_strict(digest.as_bytes(), ed_sig)
+                    .map_err(|_| KeyError::InvalidSignature)?;
+                if mldsa.verify_with_context(digest.as_bytes(), &[], ml_sig) {
+                    Ok(())
+                } else {
+                    Err(KeyError::InvalidSignature)
+                }
+            }
         }
     }
 }
 
 /// Signature typée.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Signature {
-    /// Signature ed25519.
-    Ed25519(ed25519_dalek::Signature),
+    /// Signature hybride : une signature ed25519 et une signature ML-DSA-65.
+    HybridEd25519MlDsa65 {
+        /// Partie classique.
+        ed25519: ed25519_dalek::Signature,
+        /// Partie post-quantique.
+        mldsa: Box<ml_dsa::Signature<MlDsa65>>,
+    },
 }
 
 impl Signature {
-    /// Encodage typé : `octet d'algorithme ‖ signature`.
+    /// Encodage typé : `0x02 ‖ signature ed25519 ‖ signature ML-DSA-65`
+    /// (3 374 octets).
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
-            Signature::Ed25519(sig) => {
-                let mut out = vec![Algorithm::Ed25519.byte()];
-                out.extend_from_slice(&sig.to_bytes());
+            Signature::HybridEd25519MlDsa65 { ed25519, mldsa } => {
+                let mut out = vec![Algorithm::HybridEd25519MlDsa65.byte()];
+                out.extend_from_slice(&ed25519.to_bytes());
+                out.extend_from_slice(&mldsa.encode());
                 out
             }
         }
@@ -155,45 +209,86 @@ impl Signature {
 
     /// Lit une signature typée.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeyError> {
-        match split_typed::<ED25519_SIGNATURE_LEN>(bytes)? {
-            (Algorithm::Ed25519, raw) => Ok(Signature::Ed25519(
-                ed25519_dalek::Signature::from_bytes(&raw),
+        match split_typed(bytes, HYBRID_SIGNATURE_LEN)? {
+            (Algorithm::HybridEd25519MlDsa65, rest) => {
+                let (ed_bytes, ml_bytes) = rest
+                    .split_at_checked(ED25519_SIGNATURE_LEN)
+                    .ok_or(KeyError::MalformedSignature)?;
+                let ed_array: [u8; ED25519_SIGNATURE_LEN] = ed_bytes
+                    .try_into()
+                    .map_err(|_| KeyError::MalformedSignature)?;
+                let ml_encoded = EncodedSignature::<MlDsa65>::try_from(ml_bytes)
+                    .map_err(|_| KeyError::MalformedSignature)?;
+                let mldsa = ml_dsa::Signature::<MlDsa65>::decode(&ml_encoded)
+                    .ok_or(KeyError::MalformedSignature)?;
+                Ok(Signature::HybridEd25519MlDsa65 {
+                    ed25519: ed25519_dalek::Signature::from_bytes(&ed_array),
+                    mldsa: Box::new(mldsa),
+                })
+            }
+        }
+    }
+}
+
+/// Clé privée hybride, dérivée d'une seule graine maîtresse de 32 octets.
+/// Effacée de la mémoire quand elle est détruite.
+pub struct SecretKey {
+    ed25519: ed25519_dalek::SigningKey,
+    mldsa: Box<ml_dsa::SigningKey<MlDsa65>>,
+}
+
+impl SecretKey {
+    /// Génère une clé avec le hasard du système d'exploitation.
+    pub fn generate() -> Self {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let key = Self::from_seed(&seed);
+        seed.fill(0);
+        key
+    }
+
+    /// Reconstruit la clé à partir de sa graine maîtresse de 32 octets.
+    /// Chaque algorithme reçoit sa propre graine, dérivée avec une
+    /// étiquette distincte.
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        let ed_seed = hash(Domain::SeedEd25519, seed);
+        let ml_seed = hash(Domain::SeedMlDsa65, seed);
+        SecretKey {
+            ed25519: ed25519_dalek::SigningKey::from_bytes(ed_seed.as_bytes()),
+            mldsa: Box::new(ml_dsa::SigningKey::<MlDsa65>::from_seed(
+                &(*ml_seed.as_bytes()).into(),
+            )),
+        }
+    }
+
+    /// Clé publique correspondante.
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey::HybridEd25519MlDsa65 {
+            ed25519: self.ed25519.verifying_key(),
+            mldsa: Box::new(self.mldsa.verifying_key()),
+        }
+    }
+
+    /// Signe l'empreinte de `message` dans le domaine `domain` avec les
+    /// deux algorithmes.
+    #[must_use]
+    pub fn sign(&self, domain: Domain, message: &[u8]) -> Signature {
+        let digest = hash(domain, message);
+        Signature::HybridEd25519MlDsa65 {
+            ed25519: self.ed25519.sign(digest.as_bytes()),
+            mldsa: Box::new(ml_dsa::signature::Signer::sign(
+                self.mldsa.as_ref(),
+                digest.as_bytes(),
             )),
         }
     }
 }
 
-/// Clé privée. Effacée de la mémoire quand elle est détruite.
-pub struct SecretKey(SigningKey);
-
-impl SecretKey {
-    /// Génère une clé avec le hasard du système d'exploitation.
-    pub fn generate() -> Self {
-        SecretKey(SigningKey::generate(&mut OsRng))
-    }
-
-    /// Reconstruit une clé à partir de sa graine de 32 octets.
-    pub fn from_seed(seed: &[u8; 32]) -> Self {
-        SecretKey(SigningKey::from_bytes(seed))
-    }
-
-    /// Clé publique correspondante.
-    pub fn public_key(&self) -> PublicKey {
-        PublicKey::Ed25519(self.0.verifying_key())
-    }
-
-    /// Signe l'empreinte de `message` dans le domaine `domain`.
-    #[must_use]
-    pub fn sign(&self, domain: Domain, message: &[u8]) -> Signature {
-        let digest = hash(domain, message);
-        Signature::Ed25519(self.0.sign(digest.as_bytes()))
-    }
-}
-
-/// N'affiche jamais la clé privée, même dans un message d'erreur.
+/// N'affiche jamais la clé privée, seulement l'adresse de sa clé publique.
 impl fmt::Debug for SecretKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SecretKey({:?})", self.public_key())
+        let public = hash(Domain::Address, &self.public_key().to_bytes());
+        write!(f, "SecretKey(public {public})")
     }
 }
 
@@ -240,6 +335,35 @@ mod tests {
     }
 
     #[test]
+    fn both_halves_are_required() {
+        let sk = key();
+        let other = SecretKey::from_seed(&[9; 32]);
+        let good = sk.sign(Domain::Tx, b"m");
+        let bad = other.sign(Domain::Tx, b"m");
+        let (
+            Signature::HybridEd25519MlDsa65 {
+                ed25519: good_ed,
+                mldsa: good_ml,
+            },
+            Signature::HybridEd25519MlDsa65 {
+                ed25519: bad_ed,
+                mldsa: bad_ml,
+            },
+        ) = (good, bad);
+        let only_ed = Signature::HybridEd25519MlDsa65 {
+            ed25519: good_ed,
+            mldsa: bad_ml,
+        };
+        let only_ml = Signature::HybridEd25519MlDsa65 {
+            ed25519: bad_ed,
+            mldsa: good_ml,
+        };
+        let pk = sk.public_key();
+        assert!(pk.verify(Domain::Tx, b"m", &only_ed).is_err());
+        assert!(pk.verify(Domain::Tx, b"m", &only_ml).is_err());
+    }
+
+    #[test]
     fn signatures_are_deterministic() {
         assert_eq!(key().sign(Domain::Tx, b"m"), key().sign(Domain::Tx, b"m"));
     }
@@ -249,13 +373,13 @@ mod tests {
         let sk = key();
         let pk = sk.public_key();
         let bytes = pk.to_bytes();
-        assert_eq!(bytes.len(), 33);
-        assert_eq!(bytes[0], 0x01);
+        assert_eq!(bytes.len(), 1985);
+        assert_eq!(bytes[0], 0x02);
         assert_eq!(PublicKey::from_bytes(&bytes), Ok(pk));
 
         let sig = sk.sign(Domain::Tx, b"m");
         let sig_bytes = sig.to_bytes();
-        assert_eq!(sig_bytes.len(), 65);
+        assert_eq!(sig_bytes.len(), 3374);
         assert_eq!(Signature::from_bytes(&sig_bytes), Ok(sig));
     }
 
@@ -263,42 +387,39 @@ mod tests {
     fn rejects_bad_encodings() {
         assert_eq!(PublicKey::from_bytes(&[]), Err(KeyError::Empty));
         assert_eq!(
-            PublicKey::from_bytes(&[0x02; 33]),
-            Err(KeyError::UnknownAlgorithm(0x02))
+            PublicKey::from_bytes(&[0x01; 33]),
+            Err(KeyError::UnknownAlgorithm(0x01))
         );
         assert_eq!(
-            PublicKey::from_bytes(&[0x01; 10]),
+            PublicKey::from_bytes(&[0x02; 10]),
             Err(KeyError::BadLength {
-                expected: 32,
+                expected: 1984,
                 got: 9
             })
         );
-        // Le point neutre (ordre 1) est une clé faible.
-        let mut weak = vec![0x01, 0x01];
-        weak.extend_from_slice(&[0; 31]);
+        // Partie ed25519 = point neutre : clé faible.
+        let mut weak = key().public_key().to_bytes();
+        weak[1] = 0x01;
+        weak[2..33].fill(0);
         assert_eq!(PublicKey::from_bytes(&weak), Err(KeyError::InvalidKey));
+        assert_eq!(
+            Signature::from_bytes(&[0x02; 3374]).map(|_| ()),
+            Err(KeyError::MalformedSignature)
+        );
     }
 
     #[test]
-    fn rfc8032_public_key() {
-        // RFC 8032, §7.1, test 1.
-        let seed: [u8; 32] = [
-            0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec,
-            0x2c, 0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03,
-            0x1c, 0xae, 0x7f, 0x60,
-        ];
-        let expected: [u8; 32] = [
-            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
-            0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
-            0xf7, 0x07, 0x51, 0x1a,
-        ];
-        let bytes = SecretKey::from_seed(&seed).public_key().to_bytes();
-        assert_eq!(&bytes[1..], &expected);
+    fn known_answer() {
+        let pk = key().public_key().to_bytes();
+        assert_eq!(
+            hash(Domain::Address, &pk).to_string(),
+            "c3058a6c9fd5527433d48b3fc2db840b20bf2d7264c2946e5ba640b5fe6e78bc"
+        );
     }
 
     #[test]
     fn debug_hides_secret() {
         let text = format!("{:?}", key());
-        assert!(text.starts_with("SecretKey(Ed25519("));
+        assert!(text.starts_with("SecretKey(public "));
     }
 }

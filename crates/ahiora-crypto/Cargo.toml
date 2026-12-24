@@ -12,6 +12,7 @@ rand_core.workspace = true
 sha3.workspace = true
 thiserror.workspace = true
 bech32.workspace = true
+ml-dsa.workspace = true
 
 [lints]
 workspace = true

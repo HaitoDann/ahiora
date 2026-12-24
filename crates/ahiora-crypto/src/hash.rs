@@ -35,6 +35,10 @@ pub enum Domain {
     MerkleNode,
     /// Message signé d'une action d'administration.
     Admin,
+    /// Dérivation de la graine ed25519 à partir de la graine maîtresse.
+    SeedEd25519,
+    /// Dérivation de la graine ML-DSA-65 à partir de la graine maîtresse.
+    SeedMlDsa65,
 }
 
 impl Domain {

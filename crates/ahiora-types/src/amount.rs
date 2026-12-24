@@ -4,6 +4,7 @@
 //! nombre à virgule flottante, aucun calcul qui puisse déborder en
 //! silence : les opérations renvoient `None` en cas de dépassement.
 
+use borsh::{BorshDeserialize, BorshSerialize};
 use std::fmt;
 use std::str::FromStr;
 
@@ -36,7 +37,19 @@ pub enum AmountError {
 /// Montant en unités (1 AHIO = 10⁹ unités).
 ///
 /// Pas d'opérateur `+` ni `-` : seules les versions vérifiées existent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    BorshSerialize,
+    BorshDeserialize,
+)]
 pub struct Amount(u64);
 
 impl Amount {

@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ahiora-crypto.workspace = true
+borsh.workspace = true
 thiserror.workspace = true
 
 [lints]

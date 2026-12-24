@@ -9,6 +9,7 @@ use crate::hash::{Domain, HASH_LEN, hash};
 use crate::keys::PublicKey;
 use bech32::primitives::decode::CheckedHrpstring;
 use bech32::{Bech32m, Hrp};
+use borsh::{BorshDeserialize, BorshSerialize};
 use std::fmt;
 use std::str::FromStr;
 
@@ -34,7 +35,7 @@ pub enum AddressError {
 }
 
 /// Adresse d'un compte : 32 octets.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize)]
 pub struct Address([u8; ADDRESS_LEN]);
 
 impl Address {

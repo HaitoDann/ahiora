@@ -11,10 +11,12 @@
 //! jamais valide pour un autre.
 
 use crate::hash::{Domain, hash};
+use borsh::{BorshDeserialize, BorshSerialize};
 use ed25519_dalek::Signer as _;
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Keypair as _, MlDsa65};
 use rand_core::{OsRng, RngCore};
 use std::fmt;
+use std::io;
 
 /// Taille d'une clé publique ed25519.
 const ED25519_PUBLIC_LEN: usize = 32;
@@ -230,6 +232,37 @@ impl Signature {
     }
 }
 
+/// Encodage `borsh` : les octets typés, précédés de leur longueur.
+impl BorshSerialize for PublicKey {
+    fn serialize<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.to_bytes().serialize(writer)
+    }
+}
+
+/// Décodage `borsh` : refuse toute clé que [`PublicKey::from_bytes`] refuse.
+impl BorshDeserialize for PublicKey {
+    fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
+        let bytes = Vec::<u8>::deserialize_reader(reader)?;
+        PublicKey::from_bytes(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
+/// Encodage `borsh` : les octets typés, précédés de leur longueur.
+impl BorshSerialize for Signature {
+    fn serialize<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.to_bytes().serialize(writer)
+    }
+}
+
+/// Décodage `borsh` : refuse toute signature que [`Signature::from_bytes`]
+/// refuse.
+impl BorshDeserialize for Signature {
+    fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
+        let bytes = Vec::<u8>::deserialize_reader(reader)?;
+        Signature::from_bytes(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
 /// Clé privée hybride, dérivée d'une seule graine maîtresse de 32 octets.
 /// Effacée de la mémoire quand elle est détruite.
 pub struct SecretKey {
@@ -405,6 +438,21 @@ mod tests {
         assert_eq!(
             Signature::from_bytes(&[0x02; 3374]).map(|_| ()),
             Err(KeyError::MalformedSignature)
+        );
+    }
+
+    #[test]
+    fn borsh_round_trip() {
+        let sk = key();
+        let pk = sk.public_key();
+        let bytes = borsh::to_vec(&pk).unwrap();
+        assert_eq!(bytes.len(), 4 + 1985);
+        assert_eq!(borsh::from_slice::<PublicKey>(&bytes).unwrap(), pk);
+        let sig = sk.sign(Domain::Tx, b"m");
+        let bytes = borsh::to_vec(&sig).unwrap();
+        assert_eq!(borsh::from_slice::<Signature>(&bytes).unwrap(), sig);
+        assert!(
+            borsh::from_slice::<PublicKey>(&borsh::to_vec(&vec![0x01u8; 33]).unwrap()).is_err()
         );
     }
 

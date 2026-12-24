@@ -21,8 +21,10 @@ pub const HASH_LEN: usize = 32;
 pub enum Domain {
     /// Adresse dérivée d'une clé publique typée.
     Address,
-    /// Message signé d'une transaction et identifiant de transaction.
+    /// Message signé d'un transfert.
     Tx,
+    /// Identifiant d'une transaction (son encodage complet).
+    TxId,
     /// Empreinte d'un en-tête de bloc.
     Block,
     /// Message signé d'un vote de consensus.
@@ -50,6 +52,7 @@ impl Domain {
         match self {
             Domain::Address => "ahi/address",
             Domain::Tx => "ahi/tx",
+            Domain::TxId => "ahi/txid",
             Domain::Block => "ahi/block",
             Domain::Vote => "ahi/vote",
             Domain::State => "ahi/state",
@@ -121,15 +124,18 @@ pub fn hash(domain: Domain, data: &[u8]) -> Hash {
 mod tests {
     use super::*;
 
-    const ALL: [Domain; 8] = [
+    const ALL: [Domain; 11] = [
         Domain::Address,
         Domain::Tx,
+        Domain::TxId,
         Domain::Block,
         Domain::Vote,
         Domain::State,
         Domain::MerkleLeaf,
         Domain::MerkleNode,
         Domain::Admin,
+        Domain::SeedEd25519,
+        Domain::SeedMlDsa65,
     ];
 
     #[test]
